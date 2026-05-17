@@ -1,0 +1,564 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>HR Dashboard Preview</title>
+<script src="https://cdn.jsdelivr.net/npm/vue@2.7.16/dist/vue.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/echarts@5.5.0/dist/echarts.min.js"></script>
+<link rel="stylesheet" href="preview.css">
+</head>
+<body>
+<div id="app">
+  <div class="dashboard-container">
+    <aside class="sidebar">
+      <div class="sidebar-header">
+        <h1><span class="highlight">北部非洲人</span><br/>进人出预测系统</h1>
+      </div>
+      <ul class="nav-menu">
+        <li v-for="(item, i) in navItems" :key="i" :class="{ active: activeNav === i }" @click="activeNav = i">
+          <span class="nav-indicator"></span>{{ item }}
+        </li>
+      </ul>
+    </aside>
+    <main class="main-content">
+      <header class="top-header">
+        <h2 class="page-title">当前人进人出预测</h2>
+        <div class="date-filter">
+          <span class="date-label">期间</span>
+          <div class="month-picker-wrapper" ref="pickerWrapper">
+            <button class="month-picker-trigger" @click="togglePicker">
+              {{ formatPeriod(currentPeriod) }}
+              <span class="picker-arrow" :class="{ open: pickerOpen }">▾</span>
+            </button>
+            <div v-if="pickerOpen" class="month-picker-dropdown">
+              <div class="picker-header">
+                <button class="picker-nav" @click="changeYear(-1)">‹</button>
+                <span class="picker-year">{{ pickerYear }}</span>
+                <button class="picker-nav" @click="changeYear(1)">›</button>
+              </div>
+              <div class="picker-months">
+                <button v-for="(m, idx) in months" :key="idx" class="picker-month" :class="{ selected: isSelected(idx + 1) }" @click="selectMonth(idx + 1)">{{ m }}</button>
+              </div>
+            </div>
+          </div>
+        </div>
+      </header>
+      <div v-show="activeNav === 0" class="page-view">
+      <section class="stats-section">
+        <div class="stat-card" v-for="(card, index) in statsCards" :key="index">
+          <div class="card-header">💡 {{ card.title }}</div>
+          <div class="card-body">
+            <table class="card-table">
+              <thead><tr><th></th><th>年度预算</th><th>当前预测</th><th>预测比预算</th></tr></thead>
+              <tbody>
+                <tr v-for="(row, rIndex) in card.data" :key="rIndex">
+                  <td class="row-label"><span class="blue-bar"></span>{{ row.label }}</td>
+                  <td class="bold-num">{{ row.budget }}</td>
+                  <td class="bold-num">{{ row.forecast }}</td>
+                  <td class="bold-num">{{ row.diff }}</td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
+        </div>
+      </section>
+      <section class="toolbar" :class="{ 'edit-active': editMode }">
+        <div class="toolbar-left">
+          <button v-if="!editMode" class="btn btn-primary" @click="handleEdit">✏️ 启动编辑</button>
+          <template v-if="editMode">
+            <button class="btn btn-gray" @click="handleCancelEdit">取消编辑</button>
+            <button class="btn btn-primary" @click="handleSave">保存</button>
+            <button class="btn btn-danger" :disabled="selectedRows.length === 0" @click="handleDelete">删除</button>
+            <button class="btn btn-primary" @click="handleAdd">+ 添加</button>
+          </template>
+          <button class="btn btn-secondary" @click="handleExport">📤 导出</button>
+        </div>
+        <div class="toolbar-right">
+          <div class="search-group">
+            <select v-model="searchField" class="search-select">
+              <option value="name">姓名</option><option value="id">工号</option><option value="dept">部门</option>
+            </select>
+            <span class="divider">|</span>
+            <input v-model="searchQuery" type="text" class="search-input" @keyup.enter="handleSearch"/>
+            <button class="search-btn" @click="handleSearch">🔍</button>
+          </div>
+          <div class="advanced-filter" @click="toggleAdvancedFilter">高级筛选 <span class="arrow-down" :class="{ rotated: showAdvanced }">⌄</span></div>
+          <div class="action-icons">
+            <div class="sort-wrapper" ref="sortWrapper">
+              <button class="icon-btn" title="排序" @click="toggleSortDropdown">↕️</button>
+              <div v-if="showSortDropdown" class="sort-dropdown">
+                <div class="sort-dropdown-header">
+                  <span class="sort-dropdown-title">排序设置</span>
+                  <button v-if="sortColumn" class="sort-clear-btn" @click="clearSort">清除</button>
+                </div>
+                <div class="sort-column-list">
+                  <div v-for="col in sortableColumns" :key="col.key" class="sort-column-item" :class="{ active: sortColumn === col.key }" @click="applySortColumn(col.key)">
+                    <span>{{ col.label }}</span>
+                    <span v-if="sortColumn === col.key" class="sort-direction-icon">{{ sortDirection === 'asc' ? '↑' : '↓' }}</span>
+                  </div>
+                </div>
+              </div>
+            </div>
+            <button class="icon-btn" title="设置" @click="handleSettings">⚙️</button>
+          </div>
+        </div>
+      </section>
+      <section class="table-section">
+        <div class="table-wrapper">
+          <table class="main-table">
+            <thead>
+              <tr>
+                <th class="th-cell checkbox-col">
+                  <span v-if="!editMode" class="col-placeholder">#</span>
+                  <input v-if="editMode" type="checkbox" @change="toggleSelectAll" :checked="selectedRows.length === sortedTableData.length && sortedTableData.length > 0"/>
+                </th>
+                <th v-for="col in visibleColumns" :key="col.key" class="th-cell" :class="{ 'frozen-col': frozenColumns.includes(col.key) }">{{ col.label }}</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr v-for="(row, index) in sortedTableData" :key="index" :class="{ 'row-even': index % 2 === 1 }">
+                <td class="action-cell">
+                  <span class="row-num">{{ index + 1 }}</span>
+                  <input v-if="editMode" type="checkbox" class="row-checkbox" :checked="selectedRows.includes(index + 1)" @change="toggleRowSelection(index + 1)"/>
+                </td>
+                <td v-for="col in visibleColumns" :key="col.key" :class="{ 'frozen-col': frozenColumns.includes(col.key) }" @click="editMode && startEditCell(index + 1, col.key)">
+                  <template v-if="editingCell && editingCell.row === index + 1 && editingCell.col === col.key">
+                    <select v-if="col.key.startsWith('forecast')" v-model="row[col.key]" @change="cancelEditCell" @blur="cancelEditCell" @keyup.escape="cancelEditCell" class="cell-select" autofocus>
+                      <option value="">请选择</option>
+                      <template v-if="row.isNew">
+                        <option value="new coming">new coming</option>
+                        <option value="uni recruit">uni recruit</option>
+                        <option value="internal recruit">internal recruit</option>
+                      </template>
+                      <template v-else>
+                        <option value="resign">resign</option>
+                        <option value="terminate">terminate</option>
+                        <option value="leave">leave</option>
+                      </template>
+                    </select>
+                    <input v-else v-model="row[col.key]" @blur="saveCellValue(index + 1, col.key, row[col.key])" @keyup.enter="saveCellValue(index + 1, col.key, row[col.key])" @keyup.escape="cancelEditCell" class="cell-input" autofocus/>
+                  </template>
+                  <span v-else-if="row[col.key] === '在岗'" class="status-badge status-on">在岗</span>
+                  <span v-else-if="row[col.key] === '离岗'" class="status-badge status-off">离岗</span>
+                  <span v-else>{{ row[col.key] || '—' }}</span>
+                </td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+        <div class="table-footer">
+          <span class="row-count">共 {{ sortedTableData.length }} 条记录</span>
+          <span>{{ visibleColumns.length }} 列可见</span>
+        </div>
+      </section>
+      </div> <!-- End of activeNav === 0 -->
+
+      <div v-show="activeNav === 1" class="page-view dashboard-view">
+        <div class="kpi-cards">
+          <div class="kpi-card" v-for="kpi in dashboardMetrics.kpi" :key="kpi.label">
+            <div class="kpi-icon">{{ kpi.icon }}</div>
+            <div class="kpi-info">
+              <div class="kpi-value">{{ kpi.value }}</div>
+              <div class="kpi-label">{{ kpi.label }}</div>
+            </div>
+          </div>
+        </div>
+        <div class="charts-row">
+          <div class="chart-container trend-chart">
+            <div class="chart-header">
+              <h3 class="chart-title">月度预测人数趋势</h3>
+            </div>
+            <div ref="trendChart" class="echart-box"></div>
+          </div>
+          <div class="chart-container pie-chart">
+            <div class="chart-header">
+              <h3 class="chart-title">进出人员构成</h3>
+            </div>
+            <div ref="pieChart" class="echart-box"></div>
+          </div>
+        </div>
+        <div class="charts-row">
+          <div class="chart-container bar-chart">
+            <div class="chart-header">
+              <h3 class="chart-title">各部门净增长预测</h3>
+            </div>
+            <div ref="barChart" class="echart-box"></div>
+          </div>
+        </div>
+      </div>
+
+      <div v-show="activeNav === 3" class="page-view permission-view">
+        <header class="top-header">
+          <h2 class="page-title">权限管理</h2>
+        </header>
+
+        <section class="toolbar">
+          <div class="toolbar-left">
+            <button class="btn btn-primary" @click="handleAddUser">
+              <span class="icon">+</span> 添加用户
+            </button>
+          </div>
+          <div class="toolbar-right">
+            <div class="search-group">
+              <input v-model="permissionSearch" type="text" class="search-input" placeholder="搜索姓名/工号" />
+              <button class="search-btn">🔍</button>
+            </div>
+          </div>
+        </section>
+
+        <section class="table-section">
+          <div class="table-wrapper">
+            <table class="main-table">
+              <thead>
+                <tr>
+                  <th class="th-cell">工号</th>
+                  <th class="th-cell">姓名</th>
+                  <th class="th-cell">角色</th>
+                  <th class="th-cell">数据权限</th>
+                  <th class="th-cell">状态</th>
+                  <th class="th-cell">操作</th>
+                </tr>
+              </thead>
+              <tbody>
+                <tr v-for="(user, index) in filteredPermissionData" :key="index" :class="{ 'row-even': index % 2 === 1 }">
+                  <td>{{ user.id }}</td>
+                  <td class="bold-text">{{ user.name }}</td>
+                  <td>
+                    <span class="role-badge" :class="'role-' + user.roleCode">{{ user.roleName }}</span>
+                  </td>
+                  <td>{{ user.dataScope }}</td>
+                  <td>
+                    <span class="status-badge" :class="user.active ? 'status-on' : 'status-off'">
+                      {{ user.active ? '启用' : '禁用' }}
+                    </span>
+                  </td>
+                  <td class="action-cell-inner">
+                    <button class="icon-btn" title="编辑" @click="handleEditUser(user)">✏️</button>
+                    <button class="icon-btn delete-btn" title="删除" @click="handleDeleteUser(index)">🗑️</button>
+                  </td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
+        </section>
+      </div>
+
+      <div v-if="showSettings" class="popup-overlay" @click.self="showSettings = false">
+        <div class="popup-panel">
+          <div class="popup-header"><h3>列设置</h3><button class="popup-close" @click="showSettings = false">✕</button></div>
+          <div class="popup-body">
+            <div class="popup-section"><h4>显示/隐藏列</h4>
+              <div class="column-list">
+                <div v-for="col in staticColumns" :key="col.key" class="column-item"><label><input type="checkbox" :checked="col.visible" @change="toggleColumnVisibility(col.key)"/> {{ col.label }}</label></div>
+              </div>
+            </div>
+            <div class="popup-section"><h4>冻结列 (左侧)</h4>
+              <div class="column-list">
+                <div v-for="col in staticColumns" :key="col.key" class="column-item"><label><input type="checkbox" :checked="col.frozen" @change="toggleColumnFreeze(col.key)"/> {{ col.label }}</label></div>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+      <div v-if="showAddPopup" class="popup-overlay" @click.self="closeAddPopup">
+        <div class="popup-panel popup-panel-wide">
+          <div class="popup-header"><h3>添加新记录</h3><button class="popup-close" @click="closeAddPopup">✕</button></div>
+          <div class="popup-body">
+            <div class="add-form">
+              <div v-for="col in allColumns" :key="col.key" class="form-field">
+                <label class="form-label">{{ col.label }}</label>
+                <select v-if="col.key.startsWith('forecast')" v-model="newRowData[col.key]" class="form-select">
+                  <option value="">请选择</option>
+                  <option value="new coming">new coming</option>
+                  <option value="uni recruit">uni recruit</option>
+                  <option value="internal recruit">internal recruit</option>
+                </select>
+                <input v-else v-model="newRowData[col.key]" class="form-input" :placeholder="'请输入' + col.label"/>
+              </div>
+            </div>
+          </div>
+          <div class="popup-footer">
+            <button class="btn btn-gray" @click="closeAddPopup">取消</button>
+            <button class="btn btn-primary" @click="submitAddRow">确认添加</button>
+          </div>
+        </div>
+      </div>
+
+      <div v-if="showUserPopup" class="popup-overlay" @click.self="closeUserPopup">
+        <div class="popup-panel">
+          <div class="popup-header">
+            <h3>{{ editingUserIndex === -1 ? '添加新用户' : '编辑用户' }}</h3>
+            <button class="popup-close" @click="closeUserPopup">✕</button>
+          </div>
+          <div class="popup-body">
+            <div class="add-form">
+              <div class="form-field">
+                <label class="form-label">工号</label>
+                <input v-model="userFormData.id" class="form-input" placeholder="请输入工号" />
+              </div>
+              <div class="form-field">
+                <label class="form-label">姓名</label>
+                <input v-model="userFormData.name" class="form-input" placeholder="请输入姓名" />
+              </div>
+              <div class="form-field">
+                <label class="form-label">角色</label>
+                <select v-model="userFormData.roleCode" class="form-select" @change="handleRoleChange">
+                  <option value="admin">系统管理员</option>
+                  <option value="manager">部门主管</option>
+                  <option value="viewer">查看者</option>
+                </select>
+              </div>
+              <div class="form-field">
+                <label class="form-label">状态</label>
+                <select v-model="userFormData.active" class="form-select">
+                  <option :value="true">启用</option>
+                  <option :value="false">禁用</option>
+                </select>
+              </div>
+              <div class="form-field" v-if="userFormData.roleCode === 'manager'" style="grid-column: 1 / -1;">
+                <label class="form-label">数据权限 (部门)</label>
+                <input v-model="userFormData.dataScope" class="form-input" placeholder="例: 技术部, 市场部" />
+              </div>
+            </div>
+          </div>
+          <div class="popup-footer">
+            <button class="btn btn-gray" @click="closeUserPopup">取消</button>
+            <button class="btn btn-primary" @click="submitUserForm">保存设置</button>
+          </div>
+        </div>
+      </div>
+
+    </main>
+  </div>
+</div>
+<script>
+new Vue({
+  el: '#app',
+  data: {
+    activeNav: 0,
+    navItems: ['人进人出预测作业中心','人进人出预测数据看板','人进人出实际数据看板','权限管理'],
+    currentPeriod: { year: new Date().getFullYear(), month: new Date().getMonth() + 1 },
+    pickerOpen: false, pickerYear: new Date().getFullYear(),
+    months: ['1月','2月','3月','4月','5月','6月','7月','8月','9月','10月','11月','12月'],
+    searchField: 'name', searchQuery: '', showAdvanced: false,
+    statsCards: [
+      { title: '预测比预算', data: [{ label: '整体', budget: '1200', forecast: '500', diff: '200' },{ label: '中方', budget: '201', forecast: '300', diff: '500' },{ label: '本地', budget: '10', forecast: '100', diff: '40' }] },
+      { title: '预测比上月', data: [{ label: '整体', budget: '1200', forecast: '500', diff: '200' },{ label: '中方', budget: '201', forecast: '300', diff: '500' },{ label: '本地', budget: '10', forecast: '100', diff: '40' }] },
+      { title: '人进比人出', data: [{ label: '整体', budget: '1200', forecast: '500', diff: '200' },{ label: '中方', budget: '201', forecast: '300', diff: '500' },{ label: '本地', budget: '10', forecast: '100', diff: '40' }] }
+    ],
+    tableData: [
+      { id: 'EMP001', name: '张三', nationality: '中方', dept2: '技术部', dept3: '研发组', industry: 'IT', position: '高级工程师', level: 'P6', lastMonthInOffice: '是' },
+      { id: 'EMP002', name: '李四', nationality: '本地', dept2: '市场部', dept3: '销售组', industry: '销售', position: '销售经理', level: 'P5', lastMonthInOffice: '是' },
+      { id: 'EMP003', name: '王五', nationality: '中方', dept2: '财务部', dept3: '会计组', industry: '金融', position: '财务主管', level: 'P6', lastMonthInOffice: '否' },
+      { id: 'EMP004', name: 'Ahmed', nationality: '本地', dept2: '运营部', dept3: '物流组', industry: '物流', position: '运营专员', level: 'P4', lastMonthInOffice: '是' },
+      { id: 'EMP005', name: '赵六', nationality: '中方', dept2: '技术部', dept3: '测试组', industry: 'IT', position: '测试工程师', level: 'P5', lastMonthInOffice: '是' },
+      { id: 'EMP006', name: 'Mohammed', nationality: '本地', dept2: '人力资源部', dept3: '招聘组', industry: 'HR', position: '招聘专员', level: 'P4', lastMonthInOffice: '是' },
+      { id: 'EMP007', name: '钱七', nationality: '中方', dept2: '技术部', dept3: '运维组', industry: 'IT', position: '运维工程师', level: 'P5', lastMonthInOffice: '否' }
+    ],
+    editMode: false, selectedRows: [], editingCell: null, originalData: [],
+    showSettings: false, showAddPopup: false, newRowData: {},
+    showSortDropdown: false, sortColumn: '', sortDirection: 'asc',
+    staticColumns: [
+      { key: 'id', label: '工号', visible: true, frozen: false },
+      { key: 'name', label: '姓名', visible: true, frozen: false },
+      { key: 'nationality', label: '中本', visible: true, frozen: false },
+      { key: 'dept2', label: '二级部门', visible: true, frozen: false },
+      { key: 'dept3', label: '最小部门', visible: true, frozen: false },
+      { key: 'industry', label: '行业线', visible: true, frozen: false },
+      { key: 'position', label: '岗位名称', visible: true, frozen: false },
+      { key: 'level', label: '个人职级范围', visible: true, frozen: false },
+      { key: 'lastMonthInOffice', label: '上月是否在岗', visible: true, frozen: false }
+    ],
+    frozenColumns: [],
+    permissionSearch: '', showUserPopup: false, editingUserIndex: -1, userFormData: {},
+    permissionData: [
+      { id: 'ADM001', name: '系统大拿', roleCode: 'admin', roleName: '系统管理员', dataScope: '全部数据', active: true },
+      { id: 'EMP001', name: '张三', roleCode: 'manager', roleName: '部门主管', dataScope: '技术部, 研发组', active: true },
+      { id: 'EMP002', name: '李四', roleCode: 'viewer', roleName: '查看者', dataScope: '市场部', active: true },
+      { id: 'EMP006', name: 'Mohammed', roleCode: 'viewer', roleName: '查看者', dataScope: '人力资源部', active: false }
+    ]
+  },
+  computed: {
+    filteredPermissionData() {
+      if (!this.permissionSearch) return this.permissionData;
+      var s = this.permissionSearch.toLowerCase();
+      return this.permissionData.filter(function(u) { return u.name.toLowerCase().indexOf(s) > -1 || u.id.toLowerCase().indexOf(s) > -1; });
+    },
+    dynamicColumns() {
+      var m = this.currentPeriod.month, cols = []
+      for (var i = m; i <= 12; i++) cols.push({ key: 'forecast' + String(i).padStart(2,'0'), label: i + '月预测', visible: true, frozen: false })
+      return cols
+    },
+    allColumns() { return this.staticColumns.concat(this.dynamicColumns) },
+    visibleColumns() {
+      var visible = this.allColumns.filter(function(c) { return c.visible !== false })
+      var self = this
+      var frozen = visible.filter(function(c) { return self.frozenColumns.indexOf(c.key) > -1 })
+      var nonFrozen = visible.filter(function(c) { return self.frozenColumns.indexOf(c.key) === -1 })
+      return frozen.concat(nonFrozen)
+    },
+    sortableColumns() { return this.visibleColumns },
+    sortedTableData() {
+      if (!this.sortColumn) return this.tableData
+      var key = this.sortColumn, dir = this.sortDirection === 'asc' ? 1 : -1
+      return this.tableData.slice().sort(function(a, b) { var va = a[key]||'', vb = b[key]||''; return va < vb ? -dir : va > vb ? dir : 0 })
+    },
+    dashboardMetrics() {
+      var expectedJoins = 0;
+      var expectedExits = 0;
+      var startHeadcount = this.tableData.filter(function(r) { return !r.isNew }).length;
+      var joins = ['new coming', 'uni recruit', 'internal recruit'];
+      var exits = ['resign', 'terminate', 'leave'];
+      var monthlyTrend = [0,0,0,0,0,0,0,0,0,0,0,0];
+      var deptChange = {};
+      var reasonBreakdown = { 'new coming': 0, 'uni recruit': 0, 'internal recruit': 0, 'resign': 0, 'terminate': 0, 'leave': 0 };
+
+      var self = this;
+      this.tableData.forEach(function(row) {
+        self.dynamicColumns.forEach(function(col) {
+          var val = row[col.key];
+          if (joins.indexOf(val) > -1) {
+            expectedJoins++;
+            reasonBreakdown[val]++;
+            var m = parseInt(col.key.replace('forecast', ''), 10);
+            for(var i = m-1; i < 12; i++) monthlyTrend[i]++;
+            deptChange[row.dept2] = (deptChange[row.dept2] || 0) + 1;
+          } else if (exits.indexOf(val) > -1) {
+            expectedExits++;
+            reasonBreakdown[val]++;
+            var m = parseInt(col.key.replace('forecast', ''), 10);
+            for(var i = m-1; i < 12; i++) monthlyTrend[i]--;
+            deptChange[row.dept2] = (deptChange[row.dept2] || 0) - 1;
+          }
+        });
+      });
+
+      for(var i = 0; i < 12; i++) monthlyTrend[i] += startHeadcount;
+      var endOfYear = monthlyTrend[11] || 0;
+
+      var pieData = Object.keys(reasonBreakdown).map(function(k) { return { name: k, value: reasonBreakdown[k] } }).filter(function(d) { return d.value > 0 });
+      return {
+        kpi: [
+          { label: '当前总人数', value: startHeadcount, icon: '👥' },
+          { label: '预计总入职', value: expectedJoins, icon: '📈' },
+          { label: '预计总离职', value: expectedExits, icon: '📉' },
+          { label: '年底预计人数', value: endOfYear, icon: '🎯' }
+        ],
+        trendData: monthlyTrend,
+        pieData: pieData.length ? pieData : [{name: '无数据', value: 0}],
+        deptNames: Object.keys(deptChange),
+        deptValues: Object.keys(deptChange).map(function(k) { return deptChange[k] })
+      };
+    }
+  },
+  watch: {
+    activeNav: function(newVal) {
+      if (newVal === 1) { this.$nextTick(this.initCharts); }
+    },
+    dashboardMetrics: {
+      deep: true,
+      handler: function() { if (this.activeNav === 1) { this.$nextTick(this.initCharts); } }
+    }
+  },
+  mounted() { 
+    document.addEventListener('click', this.handleOutsideClick);
+    window.addEventListener('resize', this.resizeCharts);
+    if (this.activeNav === 1) this.initCharts();
+  },
+  beforeDestroy() { 
+    document.removeEventListener('click', this.handleOutsideClick);
+    window.removeEventListener('resize', this.resizeCharts);
+  },
+  methods: {
+    resizeCharts() {
+      if(this.trendChartInstance) this.trendChartInstance.resize();
+      if(this.pieChartInstance) this.pieChartInstance.resize();
+      if(this.barChartInstance) this.barChartInstance.resize();
+    },
+    initCharts() {
+      var ec = window.echarts;
+      if (!ec) return;
+      var metrics = this.dashboardMetrics;
+
+      if (this.$refs.trendChart) {
+        this.trendChartInstance = ec.getInstanceByDom(this.$refs.trendChart) || ec.init(this.$refs.trendChart);
+        this.trendChartInstance.setOption({
+          tooltip: { trigger: 'axis' },
+          xAxis: { type: 'category', data: ['1月','2月','3月','4月','5月','6月','7月','8月','9月','10月','11月','12月'] },
+          yAxis: { type: 'value', min: function(value) { return Math.max(0, value.min - 5); } },
+          series: [{
+            data: metrics.trendData, type: 'line', smooth: true,
+            areaStyle: { color: new ec.graphic.LinearGradient(0, 0, 0, 1, [{ offset: 0, color: 'rgba(49, 130, 206, 0.5)' }, { offset: 1, color: 'rgba(49, 130, 206, 0.05)' }]) },
+            itemStyle: { color: '#3182ce' }
+          }]
+        });
+      }
+
+      if (this.$refs.pieChart) {
+        this.pieChartInstance = ec.getInstanceByDom(this.$refs.pieChart) || ec.init(this.$refs.pieChart);
+        this.pieChartInstance.setOption({
+          tooltip: { trigger: 'item' },
+          legend: { bottom: '0%' },
+          series: [{
+            type: 'pie', radius: ['40%', '70%'],
+            itemStyle: { borderRadius: 10, borderColor: '#fff', borderWidth: 2 },
+            data: metrics.pieData
+          }]
+        });
+      }
+
+      if (this.$refs.barChart) {
+        this.barChartInstance = ec.getInstanceByDom(this.$refs.barChart) || ec.init(this.$refs.barChart);
+        this.barChartInstance.setOption({
+          tooltip: { trigger: 'axis' },
+          xAxis: { type: 'category', data: metrics.deptNames },
+          yAxis: { type: 'value' },
+          series: [{
+            data: metrics.deptValues, type: 'bar',
+            itemStyle: { color: function(params) { return params.value >= 0 ? '#18a058' : '#e44d4d'; }, borderRadius: [4, 4, 0, 0] }
+          }]
+        });
+      }
+    },
+    formatPeriod(p) { return p.year + '-' + String(p.month).padStart(2, '0') },
+    togglePicker() { this.pickerOpen = !this.pickerOpen; if (this.pickerOpen) this.pickerYear = this.currentPeriod.year },
+    changeYear(d) { this.pickerYear += d },
+    isSelected(m) { return this.currentPeriod.year === this.pickerYear && this.currentPeriod.month === m },
+    selectMonth(m) { this.currentPeriod = { year: this.pickerYear, month: m }; this.pickerOpen = false },
+    handleOutsideClick(e) {
+      if (this.$refs.pickerWrapper && !this.$refs.pickerWrapper.contains(e.target)) this.pickerOpen = false
+      if (this.$refs.sortWrapper && !this.$refs.sortWrapper.contains(e.target)) this.showSortDropdown = false
+    },
+    handleEdit() { this.originalData = JSON.parse(JSON.stringify(this.tableData)); this.editMode = true },
+    handleCancelEdit() { this.tableData = JSON.parse(JSON.stringify(this.originalData)); this.editMode = false; this.selectedRows = []; this.editingCell = null },
+    handleSave() { this.originalData = JSON.parse(JSON.stringify(this.tableData)); this.editMode = false; this.selectedRows = []; this.editingCell = null },
+    handleDelete() { if (!this.selectedRows.length) return; var self = this; this.selectedRows.sort(function(a,b){return b-a}).forEach(function(i){self.tableData.splice(i-1,1)}); this.selectedRows = [] },
+    handleAdd() { var row = {}, self = this; this.allColumns.forEach(function(c) { self.$set(row, c.key, '') }); this.newRowData = row; this.showAddPopup = true },
+    submitAddRow() { this.tableData.push(Object.assign({ isNew: true }, this.newRowData)); this.showAddPopup = false; this.newRowData = {} },
+    closeAddPopup() { this.showAddPopup = false; this.newRowData = {} },
+    toggleSelectAll(e) { this.selectedRows = e.target.checked ? this.tableData.map(function(_,i){return i+1}) : [] },
+    toggleRowSelection(i) { var idx = this.selectedRows.indexOf(i); idx > -1 ? this.selectedRows.splice(idx,1) : this.selectedRows.push(i) },
+    startEditCell(r, c) { this.editingCell = { row: r, col: c } },
+    saveCellValue(r, c, v) { this.$set(this.tableData[r-1], c, v); this.editingCell = null },
+    cancelEditCell() { this.editingCell = null },
+    handleExport() { console.log('Export') },
+    handleSearch() { console.log('Search:', this.searchField, this.searchQuery) },
+    toggleAdvancedFilter() { this.showAdvanced = !this.showAdvanced },
+    handleSettings() { this.showSettings = !this.showSettings },
+    toggleSortDropdown() { this.showSortDropdown = !this.showSortDropdown },
+    applySortColumn(k) { if (this.sortColumn === k) { this.sortDirection = this.sortDirection === 'asc' ? 'desc' : 'asc' } else { this.sortColumn = k; this.sortDirection = 'asc' } },
+    clearSort() { this.sortColumn = ''; this.sortDirection = 'asc'; this.showSortDropdown = false },
+    toggleColumnVisibility(k) { var c = this.staticColumns.find(function(x){return x.key===k}); if(c) this.$set(c, 'visible', !c.visible) },
+    toggleColumnFreeze(k) { var c = this.staticColumns.find(function(x){return x.key===k}); if(c){ this.$set(c, 'frozen', !c.frozen); this.frozenColumns=this.staticColumns.filter(function(x){return x.frozen}).map(function(x){return x.key}) } },
+    handleAddUser() { this.userFormData = { id: '', name: '', roleCode: 'viewer', roleName: '查看者', dataScope: '', active: true }; this.editingUserIndex = -1; this.showUserPopup = true; },
+    handleEditUser(u) { this.userFormData = Object.assign({}, u); this.editingUserIndex = this.permissionData.indexOf(u); this.showUserPopup = true; },
+    handleDeleteUser(i) { if (confirm('确定要删除该用户吗？')) this.permissionData.splice(i, 1); },
+    handleRoleChange() { var r = { admin: '系统管理员', manager: '部门主管', viewer: '查看者' }; this.userFormData.roleName = r[this.userFormData.roleCode]; if (this.userFormData.roleCode === 'admin') this.userFormData.dataScope = '全部数据'; },
+    closeUserPopup() { this.showUserPopup = false; this.userFormData = {}; },
+    submitUserForm() { if (this.editingUserIndex === -1) { this.permissionData.push(Object.assign({}, this.userFormData)); } else { this.permissionData.splice(this.editingUserIndex, 1, Object.assign({}, this.userFormData)); } this.closeUserPopup(); }
+  }
+})
+</script>
+</body>
+</html>
